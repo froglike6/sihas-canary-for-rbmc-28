@@ -1,33 +1,44 @@
 {
-    "config": {
-        "abort": {
-            "already_configured": "이미 등록된 장치입니다."
-        },
-        "error": {
-            "cannot_connect": "연결 실패",
-            "invalid_auth": "인증 실패",
-            "unknown": "알 수 없는 오류"
-        },
-        "flow_title": "{type} {mac}",
-        "step": {
-            "user": {
-                "data": {
-                    "ip": "아이피(고정IP)",
-                    "mac": "맥 주소",
-                    "type": "장치 타입",
-                    "cfg": "컨피그(앱에서 확인)",
-                    "name": "장치 이름"
-                },
-                "description": "수동으로 장치를 추가합니다.\n이 단계를 진행하기 전에 장치에 고정 IP를 부여하십시오.",
-                "title": "새로운 시하스 장치"
-            },
-            "zeroconf_confirm": {
-                "data": {
-                    "name": "장치 이름"
-                },
-                "description": "모델: {type}\n맥주소: {mac}",
-                "title": "새로운 시하스 장치"
-            }
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "SiHAS BCM-300 추가",
+        "description": "공유기에서 BCM-300의 현재 IP 주소를 확인해 주세요. MAC 주소와 장치 설정은 자동으로 읽습니다.",
+        "data": {
+          "ip": "IPv4 주소",
+          "name": "장치 이름"
         }
+      },
+      "confirm": {
+        "title": "SiHAS BCM-300 발견",
+        "description": "IP 주소는 {ip}, MAC 주소는 {mac}입니다. 이 장치를 추가할까요?",
+        "data": {
+          "name": "장치 이름"
+        }
+      },
+      "reconfigure": {
+        "title": "BCM-300 IP 주소 변경",
+        "description": "{name}의 새 IP 주소를 입력해 주세요. MAC 주소가 {mac}인 장치가 응답하면 연결 주소를 변경합니다.",
+        "data": {
+          "ip": "IPv4 주소"
+        }
+      }
+    },
+    "error": {
+      "invalid_ip": "올바른 IPv4 주소를 입력해 주세요.",
+      "cannot_connect": "장치의 응답을 확인할 수 없어요. IP 주소와 Wi-Fi 연결을 확인해 주세요.",
+      "unsupported_device": "BCM-300만 지원합니다.",
+      "wrong_device": "등록된 장치와 MAC 주소가 다릅니다. IP 주소를 확인해 주세요."
+    },
+    "abort": {
+      "already_configured": "이미 등록된 장치입니다.",
+      "already_in_progress": "이 장치를 이미 설정하고 있습니다.",
+      "cannot_connect": "장치의 응답을 확인할 수 없습니다.",
+      "invalid_ip": "사용할 수 있는 IPv4 주소가 없습니다.",
+      "unsupported_device": "BCM-300만 지원합니다.",
+      "wrong_device": "발견된 장치와 응답한 장치의 MAC 주소가 다릅니다.",
+      "reconfigure_successful": "BCM-300 연결 주소를 확인하고 저장했습니다."
     }
+  }
 }

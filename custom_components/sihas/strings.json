@@ -1,21 +1,44 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
+        "title": "Add a SiHAS BCM-300",
+        "description": "Enter the current IP address shown by your router. The MAC address and device settings are read automatically.",
         "data": {
-          "host": "[%key:common::config_flow::data::host%]",
-          "username": "[%key:common::config_flow::data::username%]",
-          "password": "[%key:common::config_flow::data::password%]"
+          "ip": "IPv4 address",
+          "name": "Device name"
+        }
+      },
+      "confirm": {
+        "title": "SiHAS BCM-300 discovered",
+        "description": "Add the controller at {ip} with MAC address {mac}?",
+        "data": {
+          "name": "Device name"
+        }
+      },
+      "reconfigure": {
+        "title": "Change the BCM-300 IP address",
+        "description": "Enter the new IP address for {name}. The controller must respond with MAC address {mac}.",
+        "data": {
+          "ip": "IPv4 address"
         }
       }
     },
     "error": {
-      "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
-      "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]",
-      "unknown": "[%key:common::config_flow::error::unknown%]"
+      "invalid_ip": "Enter a valid IPv4 address.",
+      "cannot_connect": "No valid reply. Check the IP address and Wi-Fi connection.",
+      "unsupported_device": "Only the BCM-300 is supported.",
+      "wrong_device": "The MAC address does not match the registered controller. Check the IP address."
     },
     "abort": {
-      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]"
+      "already_configured": "This controller is already configured.",
+      "already_in_progress": "This controller is already being configured.",
+      "cannot_connect": "No valid reply from the controller.",
+      "invalid_ip": "No usable IPv4 address found.",
+      "unsupported_device": "Only the BCM-300 is supported.",
+      "wrong_device": "The responding device has a different MAC address from the discovered device.",
+      "reconfigure_successful": "The BCM-300 connection address has been verified and saved."
     }
   }
 }

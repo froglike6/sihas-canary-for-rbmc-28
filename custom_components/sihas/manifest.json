@@ -1,29 +1,16 @@
 {
   "domain": "sihas",
-  "name": "sihas",
+  "name": "SiHAS BCM-300",
+  "codeowners": ["@froglike6"],
   "config_flow": true,
-  "documentation": "https://github.com/cmsong-shina/sihas-canary",
-  "zeroconf": [
-    "_sihas._tcp.local."
-  ],
   "dhcp": [
-    {
-      "hostname": "esp*",
-      "macaddress": "A82BD6*"
-    },
-    {
-      "hostname": "ESP*",
-      "macaddress": "A82BD6*"
-    },
-    {
-      "hostname": "sihas_*",
-      "macaddress": "A82BD6*"
-    }
+    {"registered_devices": true},
+    {"hostname": "esp*", "macaddress": "A82BD6*"},
+    {"hostname": "sihas_bcm*", "macaddress": "A82BD6*"}
   ],
-  "codeowners": [
-    "@cmsong-shina"
-  ],
+  "documentation": "https://github.com/froglike6/sihas-canary-for-rbmc-28",
   "iot_class": "local_polling",
-  "version": "1.7.7",
-  "issue_tracker": "https://github.com/cmsong-shina/sihas-canary/issues"
+  "issue_tracker": "https://github.com/froglike6/sihas-canary-for-rbmc-28/pulls",
+  "version": "2.0.0",
+  "zeroconf": ["_sihas._tcp.local."]
 }

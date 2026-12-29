@@ -1,198 +1,176 @@
-"""Config flow for sihas integration."""
+"""Set up and reconfigure a SiHAS BCM-300 by its permanent MAC address."""
+
 from __future__ import annotations
 
 import asyncio
-import logging
-import time
-from typing import Any, Dict, List, cast
+import re
+from ipaddress import IPv4Address
+from typing import Any
 
-import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.helpers.service_info import dhcp, zeroconf
-from homeassistant.config_entries import ConfigFlowResult
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.config_entries import ConfigEntry, ConfigFlowResult
+from homeassistant.const import CONF_MAC, CONF_NAME, CONF_TYPE
+from homeassistant.helpers.device_registry import format_mac
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
-from .const import (
-    CONF_CFG,
-    CONF_HOST,
-    CONF_HOSTNAME,
-    CONF_IP,
-    CONF_MAC,
-    CONF_NAME,
-    CONF_PROP,
-    CONF_TYPE,
-    DOMAIN,
-    MAC_OUI,
-    SUPPORT_DEVICE,
-)
-from .packet_builder import packet_builder as pb
-from .sender import scan, send
-from .sihas_base import SihasBase
-from .util import MacConv, parse_scan_message
+from . import protocol
+from .const import CONF_CFG, CONF_IP, DEVICE_TYPE, DOMAIN, MAC_OUI, MODEL
 
-_LOGGER = logging.getLogger(__name__)
+
+class _DeviceError(Exception):
+    """A connection or identity error with a translatable reason."""
 
 
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for sihas."""
+    """Keep version 1 entries and their original entity identifiers."""
 
     VERSION = 1
+    _discovered: dict[str, Any]
 
-    def __init__(self) -> None:
-        self.sihas: SihasBase
-        self.data: Dict[str, Any] = {}
+    async def _async_identify(self, host: str, expected_mac: str | None = None) -> dict[str, Any]:
+        """Verify a single endpoint before using its IP for boiler control."""
+        try:
+            ip = protocol.normalize_ip(host)
+        except ValueError as err:
+            raise _DeviceError("invalid_ip") from err
+        try:
+            model, mac, cfg = await self.hass.async_add_executor_job(protocol.identify, ip)
+        except (OSError, ValueError) as err:
+            raise _DeviceError("cannot_connect") from err
+        if model != DEVICE_TYPE:
+            raise _DeviceError("unsupported_device")
+        if expected_mac is not None and mac != format_mac(expected_mac.strip()):
+            raise _DeviceError("wrong_device")
+        return {CONF_IP: ip, CONF_MAC: mac, CONF_TYPE: model, CONF_CFG: cfg}
 
-    async def async_step_zeroconf(self, discovery_info: zeroconf.ZeroconfServiceInfo) -> ConfigFlowResult:
-        _LOGGER.debug("device found by zeroconf: %s", discovery_info)
+    def _find_bcm(self, mac: str) -> ConfigEntry | None:
+        """Manual entries from the original integration may have no unique ID."""
+        for entry in self._async_current_entries(include_ignore=False):
+            if (
+                entry.data.get(CONF_TYPE) == DEVICE_TYPE
+                and format_mac(entry.data[CONF_MAC].strip()) == mac
+            ):
+                return entry
+        return None
 
-        # {
-        #     "host": "192.168.3.17",
-        #     "hostname": "sihas_acm_0a2998.local.",
-        #     "properties": {
-        #         "version": "1.35",
-        #         "type": "acm",
-        #         "cfg": "0"
-        #     }
-        # }
-
-        # ['sihas', 'acm', '0a2998']
-        hostname_parts: List[str] = discovery_info.hostname.split(".")[0].split("_")
-
-        self.data[CONF_IP] = discovery_info.host
-        self.data[CONF_MAC] = MacConv.insert_colon(MAC_OUI + hostname_parts[2]).lower()
-        self.data[CONF_TYPE] = hostname_parts[1].upper()
-        self.data[CONF_CFG] = int(discovery_info.properties[CONF_CFG], 16)
-
-        if self.data[CONF_TYPE] not in SUPPORT_DEVICE:
-            return self.async_abort(reason=f"not supported device type: {self.data[CONF_TYPE]}")
-
-        await self.async_set_unique_id(self.data[CONF_MAC])
-        self._abort_if_unique_id_configured(updates={CONF_IP: discovery_info.host})
-
-        # display device on integrations page to advertise to user
-        self.context.update(
-            {
-                "title_placeholders": {
-                    CONF_TYPE: self.data[CONF_TYPE],
-                    CONF_MAC: self.data[CONF_MAC],
-                }
-            }
-        )
-
-        return await self.async_step_zeroconf_confirm()
-
-    async def async_step_zeroconf_confirm(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-
-        if user_input:
-            self.data[CONF_NAME] = user_input[CONF_NAME]
-            return self.async_create_entry(
-                title=self.data[CONF_TYPE],
-                data=self.data,
-            )
-
-        return self.async_show_form(
-            step_id="zeroconf_confirm",
-            # data_schema will used to obtain data from user
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_NAME, default=self.data[CONF_TYPE] + self.data[CONF_MAC]
-                    ): cv.string,
-                }
-            ),
-            # description_placeholders will used to format string
-            description_placeholders={
-                CONF_MAC: self.data[CONF_MAC],
-                CONF_TYPE: self.data[CONF_TYPE],
-            },
-        )
-
-    # NOTE:
-    #   DHCP discovery assumed does not work in develop environment(via VSC debugpy).
-    #   On release enviornment(such as rpi HAOS), works well.
-    #   It may associated about permission(which scapy or aiodiscover use), IMO.
-    async def async_step_dhcp(self, discovery_info: dhcp.DhcpServiceInfo):
-        # data will come like
-        #   {'ip': '192.168.xxx.xxx', 'hostname': 'esp[-_][0-9a-f]{12}', 'macaddress': '123456abcdef'}
-        _LOGGER.info(f"sihas device found via dhcp: {discovery_info}")
-
-        # wait for device
-        await asyncio.sleep(10)
-
-        ip = cast(str, discovery_info.ip)
-        mac = cast(str, discovery_info.macaddress)
-
-        await self.async_set_unique_id(MacConv.insert_colon(mac))
-        self._abort_if_unique_id_configured(updates={CONF_IP: ip})
-
-        # SiHAS Scan
-        if resp := scan(pb.scan(), ip):
-            scan_info = parse_scan_message(resp)
-            _LOGGER.debug(f"sihas device scanned: {scan_info}")
-
-            if not scan_info[CONF_MAC] == MacConv.insert_colon(mac):
-                _LOGGER.debug(
-                    f"device scanned but ip does not match: found={MacConv.insert_colon(mac)}, scanned={scan_info[CONF_MAC]}"
-                )
-                return self.async_abort(reason="device scanned but ip does not match")
-
-            self.data[CONF_IP] = scan_info[CONF_IP]
-            self.data[CONF_MAC] = scan_info[CONF_MAC].lower()
-            self.data[CONF_TYPE] = scan_info[CONF_TYPE]
-            self.data[CONF_CFG] = scan_info[CONF_CFG]
-
-            if self.data[CONF_TYPE] not in SUPPORT_DEVICE:
-                return self.async_abort(reason=f"not supported device type: {self.data[CONF_TYPE]}")
-
-            self.context.update(
-                {
-                    "title_placeholders": {
-                        CONF_TYPE: self.data[CONF_TYPE],
-                        CONF_MAC: self.data[CONF_MAC],
-                    }
-                }
-            )
-
-            return await self.async_step_zeroconf_confirm()
-
-        else:
-            # if not match, abort
-            _LOGGER.warning(f"found device but did not response about scan: {discovery_info}")
-            return self.async_abort(reason="can not scan found device")
+    def _create_bcm(self, data: dict[str, Any], name: str) -> ConfigFlowResult:
+        """Do not create a duplicate if another flow finished during setup."""
+        self._abort_if_unique_id_configured()
+        if self._find_bcm(data[CONF_MAC]):
+            return self.async_abort(reason="already_configured")
+        name = name.strip() or MODEL
+        return self.async_create_entry(title=name, data={**data, CONF_NAME: name})
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        if user_input:
-            # TODO: may need to confirm user input and check communicate with device.
-            self.data[CONF_IP] = user_input[CONF_IP]
-            self.data[CONF_MAC] = user_input[CONF_MAC]
-            self.data[CONF_TYPE] = user_input[CONF_TYPE]
-            self.data[CONF_CFG] = user_input[CONF_CFG]
-            self.data[CONF_NAME] = user_input[CONF_NAME]
-            return self.async_create_entry(
-                title=user_input[CONF_NAME],
-                data=self.data,
-            )
+        """Only the address and a friendly name are needed for manual setup."""
+        errors = {}
+        if user_input is not None:
+            try:
+                data = await self._async_identify(user_input[CONF_IP])
+            except _DeviceError as err:
+                errors[CONF_IP] = str(err)
+            else:
+                await self.async_set_unique_id(data[CONF_MAC])
+                return self._create_bcm(data, user_input[CONF_NAME])
 
-        DATA_SCHEMA = vol.Schema(
-            {
-                vol.Required(CONF_IP): str,
-                vol.Required(CONF_MAC): str,
-                vol.Required(CONF_TYPE): vol.In(SUPPORT_DEVICE),
-                vol.Required(CONF_CFG): int,
-                vol.Required(CONF_NAME): str,
-            }
+        return self.async_show_form(
+            step_id="user",
+            data_schema=vol.Schema(
+                {vol.Required(CONF_IP): str, vol.Required(CONF_NAME, default=MODEL): str}
+            ),
+            errors=errors,
         )
 
-        return self.async_show_form(step_id="user", data_schema=DATA_SCHEMA)
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change only the connection address, even if the old address is offline."""
+        entry = self._get_reconfigure_entry()
+        if entry.data.get(CONF_TYPE) != DEVICE_TYPE:
+            return self.async_abort(reason="unsupported_device")
 
+        errors = {}
+        if user_input is not None:
+            try:
+                data = await self._async_identify(user_input[CONF_IP], entry.data[CONF_MAC])
+            except _DeviceError as err:
+                errors[CONF_IP] = str(err)
+            else:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data_updates={CONF_IP: data[CONF_IP]},
+                    reload_even_if_entry_is_unchanged=False,
+                )
 
-class CannotConnect(HomeAssistantError):
-    """Error to indicate we cannot connect."""
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema({vol.Required(CONF_IP, default=entry.data[CONF_IP]): str}),
+            description_placeholders={"name": entry.data[CONF_NAME], "mac": entry.data[CONF_MAC]},
+            errors=errors,
+        )
 
+    async def async_step_dhcp(self, discovery_info: DhcpServiceInfo) -> ConfigFlowResult:
+        """Handle address changes reported by Home Assistant's DHCP integration."""
+        return await self._async_discover(discovery_info.ip, format_mac(discovery_info.macaddress))
 
-class InvalidAuth(HomeAssistantError):
-    """Error to indicate there is invalid auth."""
+    async def async_step_zeroconf(self, discovery_info: ZeroconfServiceInfo) -> ConfigFlowResult:
+        """Match the sihas_bcm_XXXXXX.local. name advertised by a BCM-300."""
+        hostname = discovery_info.hostname.split(".")[0].lower()
+        match = re.fullmatch(r"sihas_bcm_([0-9a-f]{6})", hostname)
+        if not match:
+            return self.async_abort(reason="unsupported_device")
+        ip = next((ip for ip in discovery_info.ip_addresses if isinstance(ip, IPv4Address)), None)
+        if ip is None:
+            return self.async_abort(reason="invalid_ip")
+        return await self._async_discover(str(ip), format_mac(MAC_OUI + match[1]))
+
+    async def _async_discover(self, ip: str, mac: str) -> ConfigFlowResult:
+        """Update a verified existing controller or offer to add a new one."""
+        entry = self._find_bcm(mac)
+        if entry and entry.data[CONF_IP] == ip:
+            return self.async_abort(reason="already_configured")
+
+        # A DHCP event can precede the controller's UDP service at boot.
+        for attempt in range(2):
+            try:
+                data = await self._async_identify(ip, mac)
+                break
+            except _DeviceError as err:
+                if (
+                    attempt
+                    or self.source != config_entries.SOURCE_DHCP
+                    or str(err) != "cannot_connect"
+                ):
+                    return self.async_abort(reason=str(err))
+                await asyncio.sleep(5)
+
+        await self.async_set_unique_id(mac)
+        if entry := self._find_bcm(mac):
+            return self.async_update_reload_and_abort(
+                entry,
+                data_updates={CONF_IP: data[CONF_IP]},
+                reason="already_configured",
+                reload_even_if_entry_is_unchanged=False,
+            )
+
+        self._abort_if_unique_id_configured()
+        self._discovered = data
+        self.context["title_placeholders"] = {"name": f"{MODEL} ({mac})"}
+        return await self.async_step_confirm()
+
+    async def async_step_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for a name before adding a newly discovered controller."""
+        if user_input is not None:
+            return self._create_bcm(self._discovered, user_input[CONF_NAME])
+        return self.async_show_form(
+            step_id="confirm",
+            data_schema=vol.Schema({vol.Required(CONF_NAME, default=MODEL): str}),
+            description_placeholders={
+                "ip": self._discovered[CONF_IP],
+                "mac": self._discovered[CONF_MAC],
+            },
+        )
